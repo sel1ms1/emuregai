@@ -26,6 +26,8 @@ type Turn = {
   error?: string
 }
 
+type SourceReturn = { turns: Turn[]; draft: string; expanded: boolean }
+
 const EXAMPLES = [
   "Do I have to attend all of my classes?",
   "What happens if my CGPA falls below 2.00?",
@@ -48,12 +50,42 @@ export function AssistantPanel({
   contactsLabel: string
   onClose: () => void
 }) {
-  const [turns, setTurns] = useState<Turn[]>([])
-  const [draft, setDraft] = useState("")
+  const [saved] = useState<SourceReturn | undefined>(
+    () => window.history.state?.sourceReturn
+  )
+  const [turns, setTurns] = useState<Turn[]>(saved?.turns ?? [])
+  const [draft, setDraft] = useState(saved?.draft ?? "")
   const [busy, setBusy] = useState(false)
-  const [expanded, setExpanded] = useState(false)
+  const [expanded, setExpanded] = useState(saved?.expanded ?? false)
   const endRef = useRef<HTMLDivElement>(null)
-  const nextId = useRef(0)
+  const nextId = useRef(saved?.turns.at(-1)?.id ?? 0)
+
+  // Keep the chat on this history entry only while visiting an official source.
+  // A new tab can resize after the browser has scrolled to the text fragment.
+  function rememberForBack() {
+    if (busy) return false
+    try {
+      window.history.replaceState(
+        { ...window.history.state, sourceReturn: { turns, draft, expanded } },
+        ""
+      )
+      return true
+    } catch {
+      return false // Keep the portal open if this history entry is too large.
+    }
+  }
+
+  useEffect(() => {
+    function clearReturn() {
+      if (!window.history.state?.sourceReturn) return
+      const state = { ...window.history.state }
+      delete state.sourceReturn
+      window.history.replaceState(state, "")
+    }
+    clearReturn()
+    window.addEventListener("pageshow", clearReturn)
+    return () => window.removeEventListener("pageshow", clearReturn)
+  }, [])
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth" })
@@ -183,6 +215,7 @@ export function AssistantPanel({
               {turn.response ? (
                 <AnswerCard
                   response={turn.response}
+                  onOpenSource={rememberForBack}
                   contactsLabel={contactsLabel}
                 />
               ) : turn.error ? (

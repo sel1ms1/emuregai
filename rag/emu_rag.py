@@ -15,7 +15,7 @@ import math
 from pathlib import Path
 import re
 import time
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 from zipfile import ZipFile
 
 from lxml import html
@@ -1121,7 +1121,44 @@ def source_layout(rows):
     return layouts
 
 
-def indexed_source_context(kb, unit, cache=None):
+def source_fragment(cell, excerpts):
+    """Link only to a unique, whole-word phrase inside the selected evidence."""
+    original = "".join(cell.itertext())
+    # Word exports can put every printed line in its own paragraph. Browsers
+    # cannot match a single text directive across block boundaries.
+    blocks = []
+    cursor = 0
+    for block in cell.xpath(".//p | .//li[not(.//p)]") or [cell]:
+        text = "".join(block.itertext())
+        start = original.find(text, cursor)
+        if start >= 0:
+            cursor = start + len(text)
+            blocks.append((start, cursor))
+
+    document = tidy(cell.getroottree().getroot().text_content()).casefold()
+    for excerpt in excerpts:
+        offset = original.find(excerpt)
+        if offset < 0:
+            continue
+        for start, end in blocks:
+            left, right = max(start, offset), min(end, offset + len(excerpt))
+            if left >= right:
+                continue
+            text = re.sub(r"^\(\s*\w{1,3}\s*\)\s*", "", tidy(original[left:right]))
+            # Avoid clipped words, replacement characters and long tabular data.
+            for run in re.split(r"[\ufffd\u00ad]", text):
+                words = list(re.finditer(r"\b\w+\b", run))
+                for i in range(0, len(words), 6):
+                    window = words[i:i + 16]
+                    if len(window) < 4:
+                        break
+                    phrase = run[window[0].start():window[-1].end()]
+                    if 24 <= len(phrase) <= 180 and document.count(phrase.casefold()) == 1:
+                        return "#:~:text=" + quote(phrase, safe="").replace("-", "%2D")
+    return ""
+
+
+def indexed_source_context(kb, unit, cache=None, *, excerpts=None):
     """Read labels only from the hash-checked original DOM and exact quote cell."""
     filename = unit.get("raw_file", "")
     if not filename or Path(filename).name != filename:
@@ -1143,7 +1180,12 @@ def indexed_source_context(kb, unit, cache=None):
     row = rows[unit["row_zero_based"]]
     if "".join(row[unit["cell_zero_based"]].itertext()) != unit["quote"]:
         raise ValueError("Original source mapping mismatch")
-    return layout[unit["row_zero_based"]][unit["cell_zero_based"]]
+    context = layout[unit["row_zero_based"]][unit["cell_zero_based"]]
+    if excerpts:
+        fragment = source_fragment(row[unit["cell_zero_based"]], excerpts)
+        if fragment:
+            return {**context, "source_fragment": fragment}
+    return context
 
 
 def indexed_source_heading(kb, unit, cache=None):
@@ -1217,10 +1259,16 @@ def prerequisite_evidence(kb, question, chosen, eligible_units, cache, facts=Non
     return primary, siblings, clarification
 
 
-def attach_source_labels(result, kb, units, cache=None):
+def attach_source_labels(result, kb, units, cache=None, selected_spans=None):
     by_id = {u["id"]: u for u in units}
     for passage in result.get("results", result.get("citations", [])):
-        context = indexed_source_context(kb, by_id[passage["unit_id"]], cache)
+        unit = by_id[passage["unit_id"]]
+        excerpts = (selected_spans or {}).get(unit["id"]) or [unit["quote"]]
+        if selected_spans is not None:
+            passage["excerpts"] = excerpts
+        context = indexed_source_context(kb, unit, cache, excerpts=excerpts)
+        if "source_fragment" in context:
+            passage["source_fragment"] = context["source_fragment"]
         passage.update({key: context.get(key, "") for key in
                         ("source_heading", "source_article", "source_clause")})
         passage["source_category"] = category_title(by_id[passage["unit_id"]])
@@ -1627,7 +1675,7 @@ def ask(kb, question, model, threshold, preview=False, profile=None, retrieval_q
         timings["select"] = round(time.perf_counter() - started, 2)
         relevant = with_governing_preambles(relevant, (units[i] for i in eligible))
         result = attach_source_labels(render_preview(relevant, registry,
-            {units[i]["id"]: dense[i] for i in eligible}, limit=None), kb, relevant, source_cache)
+            {units[i]["id"]: dense[i] for i in eligible}, limit=None), kb, relevant, source_cache, selected_spans)
         clarification = category_clarification([units[i] for i in eligible], context_query + "\n" + thread)
         if clarification and relevant:
             # Ask which category even when the selected passages are general ones
@@ -1638,8 +1686,6 @@ def ask(kb, question, model, threshold, preview=False, profile=None, retrieval_q
             result["debug"] = {"search_queries": queries, "topic": understanding.get("topic"),
                 "candidates": [{"id": u["id"], "cosine": round(dense[units.index(u)], 3),
                                 "heading": indexed_source_heading(kb, u, source_cache)} for u in chosen]}
-        for item in result["results"]:
-            item["excerpts"] = selected_spans.get(item["unit_id"]) or [item["quote"]]
         return result
     if not chosen:
         return refusal("NO_EVIDENCE")
@@ -1654,10 +1700,8 @@ def ask(kb, question, model, threshold, preview=False, profile=None, retrieval_q
     selection = select_evidence(model, SELECT_PROMPT, payload, select_schema([u["id"] for u in chosen]),
                                 chosen, selected_spans)
     timings["select"] = round(time.perf_counter() - started, 2)
-    result = attach_source_labels(render_selection(selection, chosen, registry), kb, chosen, source_cache)
-    for item in result.get("citations", []):
-        item["excerpts"] = selected_spans.get(item["unit_id"]) or [item["quote"]]
-    return result
+    return attach_source_labels(render_selection(selection, chosen, registry), kb, chosen,
+                                source_cache, selected_spans)
 
 
 def main():

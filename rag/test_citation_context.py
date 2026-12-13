@@ -5,6 +5,41 @@ import tempfile
 import unittest
 
 import gui
+import emu_rag as rag
+from urllib.parse import unquote
+
+
+class SourceFragmentTests(unittest.TestCase):
+    def test_selected_clause_beats_similar_earlier_article_and_cell_intro(self):
+        raw = b"""<table>
+        <tr><td>20.</td><td>Performance of a student is based on a semester GPA.</td></tr>
+        <tr><td>21.</td><td><p>Performance of a student is based on both averages.</p>
+        <p>(5) Students enrolled in an <b>undergraduate</b> and/or 5-year program,
+        whose CGPA is low &amp; whose grades vary.</p><p>Other rules apply.</p></td></tr>
+        </table>"""
+        cell = rag.raw_rows(raw)[1][-1]
+        excerpt = "".join(cell.itertext()).split("(5)")[1]
+        fragment = rag.source_fragment(cell, [excerpt])
+        self.assertTrue(fragment.startswith("#:~:text=Students%20enrolled"))
+        self.assertIn("5%2Dyear%20program%2C", fragment)
+        self.assertIn("%26", fragment)
+        self.assertNotIn("Other rules", unquote(fragment))
+        self.assertNotIn("Performance", unquote(fragment))
+
+    def test_no_unverified_or_ambiguous_target(self):
+        phrase = "The identical requirement applies to both groups of students."
+        raw = f"<table><tr><td>{phrase}</td><td>{phrase.upper()}</td></tr></table>".encode()
+        cell = rag.raw_rows(raw)[0][1]
+        self.assertEqual(rag.source_fragment(cell, [phrase.upper()]), "")
+        self.assertEqual(rag.source_fragment(cell, ["This was not in the source at all."]), "")
+
+    def test_one_paragraph_per_line_and_repeated_introduction(self):
+        raw = b"""<table><tr><td>Identical opening line in these rules</td>
+        <td><p>Identical opening line in these rules</p><p>Only this cohort has a special deadline</p>
+        <p>The remaining terms are unchanged.</p></td></tr></table>"""
+        cell = rag.raw_rows(raw)[0][-1]
+        fragment = rag.source_fragment(cell, ["".join(cell.itertext())])
+        self.assertEqual(unquote(fragment), "#:~:text=Only this cohort has a special deadline")
 
 
 class CitationContextTests(unittest.TestCase):

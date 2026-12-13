@@ -199,7 +199,9 @@ function initialLang(): Lang {
 }
 
 export function PortalPage() {
-  const [assistantOpen, setAssistantOpen] = useState(false)
+  const [assistantOpen, setAssistantOpen] = useState(
+    () => !!window.history.state?.sourceReturn
+  )
   const [lang, setLang] = useState<Lang>(initialLang)
   const t = TEXT[lang]
 

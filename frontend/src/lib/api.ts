@@ -24,6 +24,7 @@ export type Passage = {
   excerpts?: string[]
   document_title: string
   source_url: string
+  source_fragment?: string
   source_heading?: string
   source_verified?: boolean
 }

@@ -4,6 +4,12 @@ export function passagesOf(response: AskResponse): Passage[] {
   return response.results ?? response.citations ?? []
 }
 
+/** Keep the canonical source intact if no distinctive passage was found. */
+export function sourceLink({ source_url, source_fragment }: Passage): string {
+  if (!source_fragment?.startsWith("#:~:text=")) return source_url
+  return source_url.split("#")[0] + source_fragment
+}
+
 export function excerptText(passage: Passage): string {
   return (passage.excerpts ?? [passage.quote]).join(" … ")
 }

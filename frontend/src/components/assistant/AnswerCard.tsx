@@ -10,7 +10,7 @@ import {
 import { useState, type ReactNode } from "react"
 
 import type { AskResponse } from "@/lib/api"
-import { excerptText, passagesOf, replyText } from "@/lib/answers"
+import { excerptText, passagesOf, replyText, sourceLink } from "@/lib/answers"
 import { cn } from "@/lib/utils"
 
 type Tone = "amber" | "red" | "blue"
@@ -45,8 +45,10 @@ const TONES: Record<Tone, string> = {
 export function AnswerCard({
   response,
   contactsLabel,
+  onOpenSource,
 }: {
   response: AskResponse
+  onOpenSource?: () => boolean
   // The portal's own label for the student's academic contacts page.
   contactsLabel: string
 }) {
@@ -125,12 +127,28 @@ export function AnswerCard({
               <p className="text-sm text-slate-500">{passage.source_heading}</p>
             )}
             <p className="mt-1 line-clamp-3 text-sm text-slate-700 italic">
-              “{passage.quote}”
+              “{excerptText(passage)}”
             </p>
             <a
-              href={passage.source_url}
-              target="_blank"
-              rel="noreferrer"
+              href={sourceLink(passage)}
+              onClick={(event) => {
+                if (
+                  event.ctrlKey ||
+                  event.metaKey ||
+                  event.shiftKey ||
+                  event.altKey
+                )
+                  return
+                if (onOpenSource && !onOpenSource()) {
+                  event.preventDefault()
+                  window.open(
+                    event.currentTarget.href,
+                    "_blank",
+                    "noopener,noreferrer"
+                  )
+                }
+              }}
+              rel="noopener noreferrer"
               className="mt-1 inline-flex items-center gap-1 text-sm font-medium text-[#1a7fd4] hover:underline"
             >
               View on mevzuat.emu.edu.tr
