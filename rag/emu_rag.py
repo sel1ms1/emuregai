@@ -73,6 +73,87 @@ def normalized_cell(cell):
     return tidy(" ".join(t.strip() for t in cell.itertext() if t.strip()))
 
 
+def page_lines(blob):
+    """The page as a flat list of table rows and paragraphs outside table rows.
+
+    Row numbers are those of raw_rows(). Used for passages added by supplement.py,
+    which cite whole lines (tables, lists, paragraphs) instead of a single cell.
+    """
+    tree = html.fromstring(blob, parser=html.HTMLParser(remove_comments=True))
+    lines, inside, row_number, labelled = [], set(), 0, {}
+
+    def has_heading_column(table):
+        """Articles print their heading in the first column; data tables do not."""
+        if table not in labelled:
+            rows = [r.xpath("./td | ./th") for r in table.xpath("./tr | ./tbody/tr | ./thead/tr")]
+            labelled[table] = any(len(r) > 1 and ARTICLE_NUMBER.fullmatch(normalized_cell(r[1])) for r in rows)
+        return labelled[table]
+
+    for element in tree.iter("tr", "p"):
+        if element.tag == "tr":
+            cells = element.xpath("./td | ./th")
+            if element.xpath(".//table") or not cells:
+                continue
+            inside.add(element)
+            populated = [(i, normalized_cell(c)) for i, c in enumerate(cells) if normalized_cell(c)]
+            if populated:
+                articles = has_heading_column(next(element.iterancestors("table")))
+                shown = ([(i, c) for i, c in populated if i > 0] if articles else populated) or populated
+                lines.append({"row": row_number, "columns": [i for i, _ in shown], "cells": [c for _, c in shown],
+                              "article": bool(articles and len(cells) > 1 and ARTICLE_NUMBER.fullmatch(normalized_cell(cells[1]))),
+                              "data": not articles, "text": " | ".join(c for _, c in shown)})
+            row_number += 1
+        elif not any(parent in inside for parent in element.iterancestors("tr")):
+            text = normalized_cell(element)
+            if text:
+                lines.append({"row": None, "columns": [], "cells": [], "article": False, "data": False, "text": text})
+    return lines
+
+
+def list_leads(lines):
+    """{row: printed sentence that introduces the list the row belongs to}.
+
+    "Committing theft, ..." says nothing without "Long-Term Suspension from the
+    University - ... one of the following offences:" printed above the list.
+    """
+    leads, lead, items = {}, "", 0
+    for line in lines:
+        if line["row"] is None or line["data"]:
+            lead = ""
+            continue
+        text = line["cells"][-1]
+        if line["article"]:
+            lead = ""
+        if re.search(r":\s*$", text) and len(text) <= 420:
+            lead, items = text, 0
+            continue
+        if lead and len(text) <= 600 and items < 40:
+            leads[line["row"]] = lead
+            items += 1
+            # Lists end with a full stop; the long offence lists contain some inside.
+            if text.rstrip().endswith(".") and not re.search(r"offences|behaviors", lead, re.I):
+                lead = ""
+        else:
+            lead = ""
+    return leads
+
+
+def lines_heading(lines, layout, numbers):
+    """Printed heading of a run of lines: its article, or the nearest title above it."""
+    for k in numbers:
+        if lines[k]["row"] is not None:
+            labels = [x for x in layout[lines[k]["row"]] if x["source_heading"]]
+            if labels:
+                parts = [labels[-1]["heading_title"], "Article " + labels[-1]["source_article"] if labels[-1]["source_article"] else ""]
+                return " · ".join(x for x in parts if x)
+    for k in range(numbers[0], max(-1, numbers[0] - 60), -1):
+        text = lines[k]["text"]
+        if lines[k]["row"] is None and not re.match(r"^\W*\d", text) and 12 < len(text) < 130 and (
+                text.upper() == text or text.istitle() or text.startswith("Financial Obligations")):
+            return text
+    return ""
+
+
 def prepare(zip_path, out):
     """Read ZIP members without extracting or executing the supplied builder."""
     out = Path(out)
@@ -342,6 +423,7 @@ REDUCED_LOAD = (
     r"(?:courses?|course load)\b|\bonly\s+(?:want\s+to\s+)?(?:take|register for)\s+"
     r"(?:\d+|one|two|three)\s+(?:courses?|classes)\b"
 )
+OBJECTION = r"(?=.*\b(?:object\w*|appeal\w*|contest|dispute|challenge|complain\w*|refus\w*|reject\w*)\b)"
 REGULATION_TERMS = (
     (REGISTRATION_CANCELLATION + r"|\b(?:cancel|cancelling|cancellation|terminat\w+)\s+"
      r"(?:my\s+|of\s+)?(?:university\s+)?(?:registration|enrol\w*)\b",
@@ -369,6 +451,36 @@ REGULATION_TERMS = (
     (r"(?=.*\b(?:limit|maximum|how many|cap)\b)(?=.*\b(?:old|prior|previous\w*|transfer\w*)\b)"
      r"(?=.*\b(?:courses|classes|credits|exemptions)\b)",
      "Maximum number of exempted courses offered in the relevant program for horizontal transfer students"),
+    # Objecting to a decision: which appeal applies depends on what was decided.
+    (OBJECTION + r"(?=.*\b(?:exempt\w*|equivalen\w*)\b)", "Appeals against exemptions and equivalency results"),
+    (OBJECTION + r"(?=.*\bdorm\w*\b)", "Objection to dismissal from the dormitory"),
+    (OBJECTION + r"(?=.*\b(?:warning|reprimand|penalt\w*|punish\w*|suspen\w*|disciplin\w*)\b)",
+     "Appeals against disciplinary penalties"),
+    (r"\b(?:skip\w*|absen\w*|miss\w*|attend\w*)\b.{0,40}\b(?:class\w*|courses?|lectures?|lessons?|hours?)\b"
+     r"|\b(?:class\w*|courses?|lectures?|lessons?)\b.{0,40}\b(?:skip\w*|absen\w*|miss\w*|attend\w*)\b",
+     "Compulsory attendance percentage of theory courses and practice hours"),
+    (r"(?=.*\b(?:scholarship|discount)\b)(?=.*\b(?:keep|lose|losing|lost|maintain|continu\w*|renew\w*|cut)\b)",
+     "Conditions for the renewal and continuation of the scholarship or discount"),
+    (r"(?=.*\b(?:scholarship|discount)\b)(?=.*\b(?:leav\w*|quit\w*|drop\w*|withdraw\w*|transfer\w*)\b)",
+     "Repayment of scholarships or discounts by students who leave the program"),
+    (r"(?=.*\b(?:scholarship|discount)\b)(?=.*\b(?:foreign\w*|international)\b)",
+     "International citizen merit based scholarship"),
+    (r"\b(?:first|1st|second|2nd|third|3rd|top)\b.{0,25}\b(?:department|class|faculty)\b|\bhigh honou?r\b",
+     "High honour award scholarship for the highest ranking students in the department"),
+    (r"\b(?:old|previous|prior|earlier|already)\b.{0,40}\b(?:courses?|class\w*|subjects?|credits?)\b"
+     r"|\b(?:studied|took|taken)\b.{0,40}\b(?:years?\s+ago|old\s+uni\w*|another\s+uni\w*|other\s+uni\w*)\b|\bexempt\w*\b",
+     "Applications for course exemption and equivalency of courses taken at another institution of higher education"),
+    (r"\bielts\b|\btoefl\b|\bproficiency\b|\bskip\w*\b.{0,20}\bprep\w*\b",
+     "English Preparatory School exemption proficiency test international exams"),
+    (r"(?=.*\b(?:diploma|graduat\w*)\b)(?=.*\b(?:fees?|free|cost|pay|price)\b)", "Graduation and diploma fees"),
+    (r"\b(?:freez\w*|frozen|paus\w*)\b", "Leave of absence"),
+    (r"(?=.*\b(?:freez\w*|frozen|paus\w*|leave of absence)\b)(?=.*\byears?\b)",
+     "Periods of leave of absence and the maximum period of study"),
+    (r"\b(?:not|dont|don't|didnt|didn't|never|forgot to|without)\s+(?:re)?(?:register|registering|enrol\w*|renew\w*)\b",
+     "Students who fail to renew their registration for consecutive semesters awaiting registration"),
+    (r"\b(?:postgraduate|masters?|master's|phd|doctora\w*)\b.{0,60}\b(?:kick\w*|dismiss\w*|expel\w*|thrown?|fail\w*)\b",
+     "Postgraduate students unsuccessful cumulative grade point average dismissed from the program"),
+    (r"\b(\w{3,})\s*(?:1|i|101)\b.{0,60}\b\1\s*(?:2|ii|102)\b", "Prerequisite courses minimum grade"),
 )
 
 
@@ -800,15 +912,19 @@ def render_preview(candidates, registry, cosine_by_id, limit=3):
 # Optional study tracks and special semesters: their rules apply only when the
 # student asks about them. "How can I withdraw from a course?" must get the normal
 # withdrawal rule, not the summer-semester or double-major variant.
+MAJOR_CUE = (r"\b(?:double|dual|triple|second|2nd|first|other|two|both)[\s-]+majors?\b|\bmajors\b"
+             r"|\b(?:double|two|second)\s+(?:masters?|master's|graduate)\b")
 OPTIONAL_PROCESSES = [
     (("summer semester",), r"summer"),
-    (("minor program",), r"\bminor\b"),
-    (("double major",), r"double\s+major|dual\s+major|second\s+major"),
+    (("minor program",), r"\bminors?\b"),
+    (("double major",), MAJOR_CUE),
     (("taking courses from another institution",),
      r"another\s+(?:uni(?:versity)?\b|institution)|other\s+unis?\b|other\s+universit|study(?:ing)?\s+elsewhere|external\s+courses?|exchange|erasmus|outside\s+(?:the\s+)?universit"),
     (("vertical transfer",), r"vertical\s+transfer|associate\s+degree|two.year\s+program"),
     (("exemptions and equivalency", "exemption and equivalency"),
-     r"exempt|equivalen|recognition|recognis|recogniz|credit|transfer|count\s+(?:it|them|the\s+course)|another\s+(?:uni(?:versity)?\b|institution)|other\s+unis?\b|other\s+universit|\bconvert(?:ed|ing)?\b|\bconversion\b"),
+     r"exempt|equivalen|recognition|recognis|recogniz|credit|transfer|count\s+(?:it|them|the\s+course)|another\s+(?:uni(?:versity)?\b|institution)|other\s+unis?\b|other\s+universit|\bconvert(?:ed|ing)?\b|\bconversion\b"
+     r"|\b(?:old|previous|prior|earlier|already)\b[^?]{0,40}\b(?:course|class|subject|uni)|\bielts\b|\btoefl\b|proficiency"
+     r"|\bskip\b[^?]{0,20}\bprep|studied\s+[^?]{0,30}\byears?\s+ago"),
 ]
 # Additionally excluded from general CGPA/academic-standing questions.
 CGPA_PROCESSES = [
@@ -823,6 +939,8 @@ CATEGORY_CUES = [r"\b\d{2,3}\s?%", r"martyr|veteran", r"sport", r"osym|placement
                  r"sibling|brother|sister", r"staff|employee", r"disab"]
 
 
+# The student stated which scholarship they hold, so another type must not be shown.
+STRICT_CATEGORY = r"\b\d{2,3}\s?%(?!\s*(?:disab|health))|osym|placement|martyr|veteran"
 CATEGORY_GENERIC = set("""scholarship scholarships university eastern mediterranean granted according
 other programs program students student with event implemented awarded those from into
 that this their there which have high school schools education tuition republic national
@@ -868,8 +986,13 @@ def unit_contexts(kb, units):
             source = indexed_source_context(kb, unit, cache)
         except (ValueError, OSError, IndexError):
             source = {}
+        if "lines" in unit:  # Tables, lists and paragraphs are not numbered clauses.
+            contexts[unit["id"]] = {"heading": source.get("source_heading", ""), "category": "", "own": "", "lead": "",
+                                    "categorized_article": False}
+            continue
         contexts[unit["id"]] = {"heading": source.get("source_heading", ""), "category": "",
-                                "own": own_category_title(unit.get("quote", ""))}
+                                "own": own_category_title(unit.get("quote", "")),
+                                "lead": source.get("source_lead", "")}
         key = (unit.get("raw_file"), source.get("article_start"), source.get("source_article"))
         groups.setdefault(key, []).append((unit.get("row_zero_based", 0), source.get("source_clause", ""), unit["id"]))
     for members in groups.values():
@@ -894,6 +1017,7 @@ def unit_contexts(kb, units):
             contexts[uid]["categorized_article"] = listed
     for value in contexts.values():
         value.pop("own")
+        value.setdefault("categorized_article", False)
     return contexts
 
 
@@ -917,6 +1041,8 @@ def matches_category(unit, question):
     topic = plain(question)
     words = {w for w in tokens(topic) if w in CATEGORY_WORDS}
     head = re.sub(r"\s+", "", plain(unit.get("quote", "")[:500]))
+    if not words and not re.search(STRICT_CATEGORY, topic):
+        return True
     if not title:
         # Untitled item in a list of categories (e.g. the high-honour rows): keep it
         # when nothing category-specific was asked, or when something the student
@@ -926,7 +1052,13 @@ def matches_category(unit, question):
     if words:
         # Keep the categories whose titles share the most words with the question.
         best = max((len(words & title_words(t)) for t in CATEGORY_TITLES), default=0)
-        return best > 0 and len(words & title_words(title)) == best
+        if best > 0 and len(words & title_words(title)) == best:
+            return True
+        # One shared everyday word ("parents", "graduates") does not name a category.
+        # Only a percentage or a placement exam does; otherwise let ranking decide.
+        if best >= 2 or re.search(STRICT_CATEGORY, topic):
+            return False
+        return True
     groups = [[m.group(0).replace(" ", "") for m in re.finditer(cue, topic)] for cue in CATEGORY_CUES]
     groups = [g for g in groups if g]
     # A titled category must fit every kind of cue given ("50%" and "ÖSYM").
@@ -978,14 +1110,15 @@ def matches_profile(unit, profile, question="", thread=""):
     # These are optional study tracks, not rules for every student's main degree.
     if question and "minor program" in title and "minor" not in topic:
         return False
-    if question and "double major" in title and not any(x in topic for x in ("double major", "dual major")):
+    if question and "double major" in title and not re.search(MAJOR_CUE, topic):
         return False
     category = unit.get("category", "").lower()
     programme = profile["programme"]
     if "medicine" in title:
         return programme == "medicine"
+    prep_topic = re.search(r"\bprep(?:aratory)?\b|\bproficiency\b|\bintermediate\b", topic)
     if "foreign languages" in title or "preparatory school" in title:
-        return programme == "preparatory"
+        return programme == "preparatory" or bool(prep_topic)
     # Accessibility rules are shared even when filed in the graduate category.
     if "disabilit" in title or "disabled" in title:
         return True
@@ -996,7 +1129,11 @@ def matches_profile(unit, profile, question="", thread=""):
                      "summer semester", "vertical transfer", "exemptions and equivalency",
                      "taking courses from another institution")
     if any(term in title for term in undergraduate):
-        return programme == "undergraduate"
+        # Preparatory students are on their way into an undergraduate programme: the
+        # rules for leaving, repeating or failing the school are in these documents.
+        # The examination regulation also states what does not apply to postgraduates.
+        return (programme in ("undergraduate", "preparatory")
+                or (programme == "postgraduate" and "examinations and evaluations" in title))
     return True
 
 
@@ -1140,10 +1277,23 @@ def indexed_source_context(kb, unit, cache=None):
         rows = raw_rows(raw)
         cache[key] = (rows, source_layout(rows))
     rows, layout = cache[key]
+    if "lines" in unit:
+        lines = cache.setdefault((*key, "lines"), None) or page_lines(raw_path.read_bytes())
+        cache[(*key, "lines")] = lines
+        if "\n".join(lines[k]["text"] for k in unit["lines"]) != unit["quote"]:
+            raise ValueError("Original source mapping mismatch")
+        heading = lines_heading(lines, layout, unit["lines"])
+        article = re.search(r"Article (\d+)$", heading)
+        return {"source_heading": heading, "heading_title": heading.split(" · Article ")[0],
+                "source_article": article[1] if article else "", "source_clause": "", "article_start": None}
     row = rows[unit["row_zero_based"]]
     if "".join(row[unit["cell_zero_based"]].itertext()) != unit["quote"]:
         raise ValueError("Original source mapping mismatch")
-    return layout[unit["row_zero_based"]][unit["cell_zero_based"]]
+    leads = cache.get((*key, "leads"))
+    if leads is None:
+        leads = cache[(*key, "leads")] = list_leads(page_lines(raw_path.read_bytes()))
+    return {**layout[unit["row_zero_based"]][unit["cell_zero_based"]],
+            "source_lead": leads.get(unit["row_zero_based"], "")}
 
 
 def indexed_source_heading(kb, unit, cache=None):
@@ -1224,6 +1374,19 @@ def attach_source_labels(result, kb, units, cache=None):
         passage.update({key: context.get(key, "") for key in
                         ("source_heading", "source_article", "source_clause")})
         passage["source_category"] = category_title(by_id[passage["unit_id"]])
+    return result
+
+
+def with_list_leads(result, units):
+    """Show the printed sentence above a list once, before the items taken from it."""
+    leads, shown = {u["id"]: u.get("_lead", "") for u in units}, set()
+    for item in result.get("results", result.get("citations", [])):
+        lead = leads.get(item["unit_id"])
+        if lead:
+            item["source_lead"] = lead
+            if lead not in shown:
+                item["excerpts"] = [lead, *item["excerpts"]]
+                shown.add(lead)
     return result
 
 
@@ -1325,11 +1488,15 @@ def selector_heading(kb, unit, cache):
     category = category_title(unit)
     if category:
         heading = (heading + " · " if heading else "") + category
+    if unit.get("_lead"):
+        heading = (heading + " · " if heading else "") + unit["_lead"]
     return heading
 
 
-def evidence_spans(quote, window, question, budget=2300):
+def evidence_spans(quote, window, question, budget=2300, whole_lines=False):
     """Keep source offsets intact, including whole tables and their footnotes."""
+    if whole_lines:  # Passages added by supplement.py: one span per printed line.
+        return [s for s in quote.split("\n") if s.strip()]
     clauses = re.split(r"(?m)(?=^[^\S\n]*\(\d{1,2}\)\s)|(?<=[.;:])\s+(?=\(\d{1,2}\)\s)", quote)
     spans = []
     for clause in clauses:
@@ -1359,12 +1526,33 @@ def evidence_spans(quote, window, question, budget=2300):
     return [spans[i] for i in sorted(selected)]
 
 
+def complete_lines(unit, chosen):
+    """Excerpt of a table or list: short ones whole, long ones with their lead-in."""
+    spans = unit["quote"].split("\n")
+    if unit.get("kind") == "table" or len(unit["quote"]) <= 700:
+        return spans
+    keep = {i for i, s in enumerate(spans) if s in chosen}
+    intro = 0
+    while intro < min(3, len(spans) - 1) and not re.match(r"^\W*\d+\.\s", spans[intro]):
+        keep.add(intro)
+        if spans[intro].rstrip().endswith((":", ";")):
+            break
+        intro += 1
+    return [spans[i] for i in sorted(keep)]
+
+
 def select_evidence(model, prompt, payload, schema, candidates, excerpts):
     """The model selects IDs. Only the server can supply their original text."""
     lookup = {}
+    # Short labels: the model copies them faster and more reliably than long passage IDs.
+    labels = {f"P{n + 1}": unit["id"] for n, unit in enumerate(candidates)}
+    for label, item in zip(labels, payload["candidates"]):
+        item["id"] = label
+    schema["properties"]["ids"]["items"]["enum"] = list(labels)
     evidence_question = " ".join(filter(None, (payload.get("previous_student_message"), payload["question"])))
     for n, (item, unit) in enumerate(zip(payload["candidates"], candidates)):
-        spans = evidence_spans(unit["quote"], item.pop("text"), evidence_question)
+        spans = evidence_spans(unit["quote"], item.pop("text"), evidence_question,
+                               whole_lines="lines" in unit)
         item["spans"] = {}
         for j, span in enumerate(spans):
             key = f"{n+1}.{j+1}"
@@ -1396,6 +1584,8 @@ conditional case and the rule defining the condition. Do not assume the default
 status if the student is asking about something that might change their status.
 Recheck every selected span: would it directly answer the question as asked, or
 state a condition needed to apply that answer? Drop the ones that do neither.""", payload, schema)
+    if isinstance(selection.get("ids"), list):
+        selection["ids"] = [labels.get(i, i) if isinstance(i, str) else i for i in selection["ids"]]
     details = selection.pop("details", [])
     keys = set()
     needs = 0
@@ -1407,6 +1597,9 @@ state a condition needed to apply that answer? Drop the ones that do neither."""
     for key, (uid, span) in lookup.items():
         if key in keys:
             excerpts.setdefault(uid, []).append(span)
+    for unit in candidates:
+        if "lines" in unit and unit["id"] in excerpts:
+            excerpts[unit["id"]] = complete_lines(unit, excerpts[unit["id"]])
     # A short regulatory provision can settle several parts together. Preserve
     # its conditions if selection has spread a compound answer across sources.
     if needs > 1 and len(excerpts) > 1:
@@ -1483,6 +1676,7 @@ def load_kb(kb):
         unit["_category"] = contexts[unit["id"]]["category"]
         unit["_categorized_article"] = contexts[unit["id"]]["categorized_article"]
         unit["_heading"] = contexts[unit["id"]]["heading"]
+        unit["_lead"] = contexts[unit["id"]]["lead"]
     window_counts = [Counter(tokens(w["text"] + " " + units[w["unit_index"]]["_heading"]
                                     + " " + units[w["unit_index"]]["_category"])) for w in windows]
     CATEGORY_WORDS.clear()
@@ -1503,6 +1697,43 @@ def load_kb(kb):
     _KB_CACHE.clear()
     _KB_CACHE[str(kb.resolve())] = cached
     return cached
+
+
+# Passages shown to the selector. On 337 student questions the right rule was among
+# the first 8 for 85%, and is among these 12 for about 91%.
+SHORTLIST, SHORTLIST_CHARS = 12, 15000
+# Places kept for the closest passages to: the question, the student's own words, and
+# each linked heading from REGULATION_TERMS.
+GUARANTEED = (4, 3, 2)
+
+
+# How similar a question must be to a regulation passage to overrule the chat model's
+# "out of scope". On 350 student questions most wrongly refused ones scored at least
+# 0.66; unrelated questions (weather, homework, shopping) stayed at or below 0.60.
+SCOPE_SIMILARITY = 0.62
+ABOUT_A_PERSON = re.compile(r"\bwho(?:'s|\s+is|\s+are)\b|\b(?:teach|teaches|offer|offers)\b[^?]*\d{3}", re.I)
+
+
+def reconsider_scope(kb, question, understanding, profile=None):
+    """Search decides when the small chat model calls a regulation question unrelated.
+
+    "a student hit a professor, whats the penalty" was refused as a personal matter.
+    Only the student's own words are compared, never the model's rewrite. Passages are
+    still chosen by the selector, which may find that nothing answers the question.
+    """
+    if understanding["intent"] != "OUT_OF_SCOPE" or ABOUT_A_PERSON.search(question):
+        return understanding
+    try:
+        data = load_kb(Path(kb))
+        meta, units = data["meta"], data["units"]
+        query = f"Instruct: {QUERY_TASK}\nQuery: {question}" if meta["model"].startswith("qwen3-embedding:") else question
+        scores = data["matrix"] @ embed(meta["model"], [query])[0]
+    except (requests.RequestException, OSError, ValueError, KeyError):
+        return understanding  # Without a search there is no reason to overrule the model.
+    allowed = np.asarray([matches_profile(u, profile, question) for u in units])
+    if scores[allowed[data["window_units"]]].max(initial=-1) < SCOPE_SIMILARITY:
+        return understanding
+    return {**understanding, "intent": "IN_SCOPE", "search_question": question, "search_terms": "", "follow_up_context": ""}
 
 
 def ask(kb, question, model, threshold, preview=False, profile=None, retrieval_query=None,
@@ -1545,11 +1776,13 @@ def ask(kb, question, model, threshold, preview=False, profile=None, retrieval_q
     eligible = {i for i in applicable if preview or reviewed(units[i], registry)}
     if not eligible:
         return refusal("UNVERIFIED_SOURCES")
+    student_words = retrieval_query.strip() if isinstance(retrieval_query, str) else ""
     embedded_queries = [(f"Instruct: {QUERY_TASK}\nQuery: {q}"
          if meta["model"].startswith("qwen3-embedding:") else q) for q in queries]
     vectors = embed(meta["model"], embedded_queries)
     timings["search"] = round(time.perf_counter() - started, 2)
-    cosine = np.max(matrix @ vectors.T, axis=1)
+    similarity = matrix @ vectors.T
+    cosine = np.max(similarity, axis=1)
     # Aggregate best search window to its original quote cell; no duplicate evidence inflation.
     best = np.full(len(units), -np.inf, dtype=np.float32)
     np.maximum.at(best, data["window_units"], cosine.astype(np.float32))
@@ -1568,39 +1801,46 @@ def ask(kb, question, model, threshold, preview=False, profile=None, retrieval_q
     heading_scores = bm25(" ".join(sorted(set(tokens(" ".join(queries))) - STOPWORDS)), headings)
     heading_order = [ids[j] for j in np.argsort(-heading_scores, kind="stable")
                      if heading_scores[j] > 0][:30]
-    dense_order = sorted(ids, key=lambda i: dense[i], reverse=True)[:30]
+    def best_per_unit(columns):
+        scores = np.full(len(units), -np.inf, dtype=np.float32)
+        np.maximum.at(scores, data["window_units"], similarity[:, columns].max(axis=1).astype(np.float32))
+        return scores
+    asked = best_per_unit([n for n, q in enumerate(queries) if q not in aliases])
+    dense_order = sorted(ids, key=lambda i: asked[i], reverse=True)[:30]
     lexical_order = sorted((i for i in ids if lexical_by_id[i] > 0), key=lambda i: lexical_by_id[i], reverse=True)[:30]
     rrf = Counter()
-    for order in (dense_order, lexical_order, heading_order):
+    for order, weight in ((dense_order, 1), (lexical_order, 0.5), (heading_order, 0.3)):
         for rank, i in enumerate(order, 1):
-            rrf[i] += 1 / (60 + rank)
+            rrf[i] += weight / (60 + rank)
+    # The closest passages by meaning always reach the selector: keyword and heading
+    # matches used to outvote them (a rule ranked first could be left out entirely).
+    student_query = queries.index(student_words) if student_words in queries else 0
+    own_words = best_per_unit([student_query])
+    closest = [*sorted(ids, key=lambda i: asked[i], reverse=True)[:GUARANTEED[0]],
+               *sorted(ids, key=lambda i: own_words[i], reverse=True)[:GUARANTEED[1]]]
+    for n, query in enumerate(queries):
+        if query in aliases:  # A linked heading adds its best passages, it does not replace others.
+            linked = best_per_unit([n])
+            closest += sorted(ids, key=lambda i: linked[i], reverse=True)[:GUARANTEED[2]]
+    closest = list(dict.fromkeys(closest))
     chosen, context_size = [], 0
-    ranked = [i for i in sorted(rrf, key=rrf.get, reverse=True) if dense[i] >= threshold]
+    ranked = [i for i in dict.fromkeys([*closest, *sorted(rrf, key=rrf.get, reverse=True)]) if dense[i] >= threshold]
     source_cache = {}
     ranked = [i for i in ranked if matches_entry_cohort(indexed_source_heading(kb, units[i], source_cache), profile, units[i]["quote"])
               and not boilerplate(units[i], indexed_source_context(kb, units[i], source_cache))]
     ordered = prioritize_referenced_articles(ranked, units)
-    # Give different articles room to compete before filling the shortlist with
-    # sibling clauses, while allowing a short run of related provisions.
-    article_counts = Counter()
-    primary, deferred = [], []
     for i in ordered:
-        unit = units[i]
-        article = unit["id"].rsplit(":segment:", 1)[0]
-        article_counts[article] += 1
-        (primary if article_counts[article] <= 3 else deferred).append(i)
-    for i in primary + deferred:
         unit = units[i]
         # Threshold applies to cosine, never to RRF or a claimed confidence probability.
         if dense[i] < threshold:
             continue
         # Do not silently truncate quotes shown to the selector.
         size = len(best_window_text(unit)) + 500
-        if context_size + size > 12000:
+        if context_size + size > SHORTLIST_CHARS:
             continue
         chosen.append(unit)
         context_size += size
-        if len(chosen) == 8:
+        if len(chosen) == SHORTLIST:
             break
     prerequisite = prerequisite_evidence(kb, context_query, chosen,
         [units[i] for i in sorted(eligible)], source_cache,
@@ -1640,7 +1880,7 @@ def ask(kb, question, model, threshold, preview=False, profile=None, retrieval_q
                                 "heading": indexed_source_heading(kb, u, source_cache)} for u in chosen]}
         for item in result["results"]:
             item["excerpts"] = selected_spans.get(item["unit_id"]) or [item["quote"]]
-        return result
+        return with_list_leads(result, relevant)
     if not chosen:
         return refusal("NO_EVIDENCE")
     payload = {"question": retrieval_query or question, "previous_student_message": previous,
@@ -1657,7 +1897,7 @@ def ask(kb, question, model, threshold, preview=False, profile=None, retrieval_q
     result = attach_source_labels(render_selection(selection, chosen, registry), kb, chosen, source_cache)
     for item in result.get("citations", []):
         item["excerpts"] = selected_spans.get(item["unit_id"]) or [item["quote"]]
-    return result
+    return with_list_leads(result, chosen)
 
 
 def main():

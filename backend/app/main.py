@@ -125,7 +125,7 @@ class AskRequest(BaseModel):
     question: str = Field(description="The student's latest message (1-3000 characters)")
     model: str | None = Field(None, description="Ollama chat model; defaults to the server's model")
     preview: bool = Field(True, description="Allow sources that have not passed editorial review")
-    threshold: float = Field(0.60, description="Minimum cosine similarity (-1 to 1)")
+    threshold: float = Field(0.50, description="Minimum cosine similarity (-1 to 1)")
     profile: StudentProfile = Field(default_factory=StudentProfile)
     history: list[ChatMessage] = Field(default_factory=list, description="At most 10 recent messages")
     debug: bool = False
@@ -218,7 +218,8 @@ def ask(request: AskRequest):
             return {"status": "PROFILE_REQUIRED", "citations": [], "message":
                     "Please set your programme and department so I can find the regulations relevant to you."}
         started = time.perf_counter()
-        understanding = prototype.understand_message(question, model, profile, history)
+        understanding = emu_rag.reconsider_scope(
+            KB_DIR, question, prototype.understand_message(question, model, profile, history), profile)
         timings = {"understand": round(time.perf_counter() - started, 2)}
         intent = understanding["intent"]
         if intent in SOCIAL_REPLIES:

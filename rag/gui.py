@@ -30,7 +30,7 @@ def validate_question(payload, default_model):
     preview = payload.get("preview", True)
     if type(preview) is not bool:
         raise ValueError("Preview must be true or false.")
-    threshold = payload.get("threshold", 0.60)
+    threshold = payload.get("threshold", 0.50)
     if type(threshold) not in (int, float) or not math.isfinite(threshold) or not -1 <= threshold <= 1:
         raise ValueError("Minimum similarity must be a number between -1 and 1.")
     return question.strip(), model.strip(), preview, float(threshold)
@@ -206,7 +206,8 @@ class GuiHandler(BaseHTTPRequestHandler):
                 return self.respond(200, {"status": "PROFILE_REQUIRED", "message":
                     "Please open Student profile and set your programme and department so I can find the regulations relevant to you.", "citations": []})
             started = time.perf_counter()
-            understanding = understand_message(question, model, profile, history)
+            understanding = emu_rag.reconsider_scope(
+                self.server.kb, question, understand_message(question, model, profile, history), profile)
             timings = {"understand": round(time.perf_counter() - started, 2)}
             intent = understanding["intent"]
             social = {

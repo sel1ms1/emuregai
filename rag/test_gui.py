@@ -18,7 +18,7 @@ def understood(intent="IN_SCOPE", question="Registration rules?"):
 class ValidationTests(unittest.TestCase):
     def test_preview_is_default_and_model_matches_local_install(self):
         result = gui.validate_question({"question": " Registration rules? "}, "qwen3:4b-instruct")
-        self.assertEqual(result, ("Registration rules?", "qwen3:4b-instruct", True, 0.6))
+        self.assertEqual(result, ("Registration rules?", "qwen3:4b-instruct", True, 0.5))
 
     def test_invalid_requests_are_rejected(self):
         for payload in [[], {}, {"question": "x", "preview": "false"},

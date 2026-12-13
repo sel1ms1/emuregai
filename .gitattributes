@@ -1,0 +1,5 @@
+# The app checks these files against SHA-256 checksums of their Windows (CRLF) form.
+# Without this, they fail the check on macOS, Linux, or with core.autocrlf=false.
+rag/kb/units.jsonl   text eol=crlf
+emu_data/raw/*.htm   text eol=crlf
+*.npy                binary
