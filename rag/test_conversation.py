@@ -107,10 +107,14 @@ class ConversationTests(unittest.TestCase):
             "medicine": "Dr. Fazil Kucuk Medicine Faculty: Education, Examinations and Success",
             "preparatory": "Regulations for Foreign Languages and English Preparatory School",
         }
+        # The main education regulation holds the rules for passing, skipping and
+        # repeating the preparatory school (Articles 17-20), so those students need it.
+        also_allowed = {("preparatory", "undergraduate")}
         for selected in titles:
             for owner, title in titles.items():
                 with self.subTest(selected=selected, title=title):
-                    self.assertEqual(emu_rag.matches_profile({"document_title": title}, {"programme": selected}), selected == owner)
+                    self.assertEqual(emu_rag.matches_profile({"document_title": title}, {"programme": selected}),
+                                     selected == owner or (selected, owner) in also_allowed)
             for shared in ["Regulations for Student Disciplinary", "Regulations and Principles for Student Dormitories"]:
                 self.assertTrue(emu_rag.matches_profile({"document_title": shared}, {"programme": selected}))
 

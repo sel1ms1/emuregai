@@ -121,7 +121,7 @@ cd ..
 ```
 
 Expected: `/api/status` shows `ollama_connected: True`, `index_ready: True` and
-1334 passages; `/api/ask` returns status `SEARCH_PREVIEW` with a passage from
+1383 passages; `/api/ask` returns status `SEARCH_PREVIEW` with a passage from
 "Regulations for Education, Examination and Success" (Article 12). The first
 answer can take 10-20 seconds while the models load. Stop that uvicorn process
 afterwards (`Stop-Process -Id <pid>`).
