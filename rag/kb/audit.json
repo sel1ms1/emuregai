@@ -1,0 +1,13 @@
+{
+  "input_article": 815,
+  "excluded_scope": 413,
+  "input_supplemental_fulltext_chunk": 72,
+  "quarantined_short_or_oversize": 35,
+  "excluded_non_article": 36,
+  "quarantined_complex_or_mismatched_segment": 131,
+  "quarantined_review_flag": 11,
+  "input_document_chunk": 40,
+  "input_pdf_page": 13,
+  "prepared_cells": 1334,
+  "documents_with_cells": 24
+}

@@ -1,0 +1,9 @@
+{
+  "model": "qwen3-embedding:0.6b",
+  "digest": "ac6da0dfba84a81fdbfbaf330198c33cd77c4cdfc53e8bc50eb581914a15621d",
+  "query_task": "Retrieve official Eastern Mediterranean University student regulation passages answering the question.",
+  "units_sha256": "dc984a52268b62c960a0281031272a7a8e93cc26dbeb42ac0a7578f241864f18",
+  "dimension": 1024,
+  "window_count": 1611,
+  "window_scheme": "whole-1600+clause-700+context-v2"
+}
